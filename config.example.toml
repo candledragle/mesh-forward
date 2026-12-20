@@ -1,0 +1,14 @@
+mesh_interface = "OrayBoxVpnEnt"
+listen_host = ""
+web_port = 8780
+allowed_sources = ""
+reserved_ports = [6768]
+firewall_prefix = "MeshForward"
+
+# Add one table per machine. listen_host empty means use the current mesh IP.
+# [[routes]]
+# name = "office-mac"
+# listen_port = 6769
+# target_host = "192.0.2.24"
+# target_port = 6768
+# enabled = true
