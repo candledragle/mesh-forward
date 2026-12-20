@@ -89,6 +89,17 @@ impl AppConfig {
         Ok(())
     }
 
+    pub fn validate_target_host(target_host: &str) -> Result<(), String> {
+        let value = target_host.trim();
+        if value.is_empty() {
+            return Err("目标地址不能为空".into());
+        }
+        if value.parse::<std::net::Ipv4Addr>().is_err() {
+            return Err("目标地址必须是 IPv4 地址".into());
+        }
+        Ok(())
+    }
+
     pub fn allowed_sources_value(&self) -> Result<&str, String> {
         let value = self.allowed_sources.trim();
         if value.is_empty() {

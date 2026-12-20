@@ -26,6 +26,7 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", post(logout))
         .route("/routes", post(add_route))
+        .route("/routes/{name}/target", post(update_target))
         .route("/routes/{name}/apply", post(apply_route))
         .route("/routes/{name}/remove", post(remove_route))
         .route("/routes/{name}/delete", post(delete_route))
@@ -233,6 +234,37 @@ async fn add_route(State(state): State<AppState>, headers: HeaderMap, Form(form)
         Ok(())
     })();
     set_flash(&state, result.map(|_| "已添加机器，确认后请点应用。".into()));
+    Redirect::to("/").into_response()
+}
+
+#[derive(Deserialize)]
+struct TargetForm {
+    target_host: String,
+}
+
+async fn update_target(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Form(form): Form<TargetForm>,
+) -> Response {
+    if !logged_in(&state, &headers) {
+        return Redirect::to("/login").into_response();
+    }
+    let result = (|| -> anyhow::Result<String> {
+        let target_host = form.target_host.trim().to_string();
+        crate::model::AppConfig::validate_target_host(&target_host).map_err(anyhow::Error::msg)?;
+        let mut cfg = state.store.load_config()?;
+        let route = cfg
+            .routes
+            .iter_mut()
+            .find(|r| r.name == name)
+            .ok_or_else(|| anyhow::anyhow!("找不到机器"))?;
+        route.target_host = target_host;
+        state.store.save_config(&cfg)?;
+        Ok("已保存新的目标地址，确认后请点应用。".into())
+    })();
+    set_flash(&state, result);
     Redirect::to("/").into_response()
 }
 
@@ -449,6 +481,14 @@ fn render_route(route: &RouteStatus) -> String {
     </div>
   </div>
   <div class="checks">{checks}</div>
+  <form class="route-edit" method="post" action="/routes/{encoded}/target">
+    <div class="field">
+      <label for="target-{encoded}">目标地址</label>
+      <input id="target-{encoded}" name="target_host" value="{target_host}" required>
+    </div>
+    <button class="btn btn-ghost" type="submit">保存地址</button>
+    <span class="note">只保存配置。点「应用」后，转发才会改到新地址。</span>
+  </form>
   <div class="route-actions">
     <form method="post" action="/routes/{encoded}/apply"><button class="btn btn-primary" type="submit">应用</button></form>
     <form method="post" action="/routes/{encoded}/remove"><button class="btn btn-ghost" type="submit">拆除转发</button></form>
@@ -463,6 +503,7 @@ fn render_route(route: &RouteStatus) -> String {
         badge = badge,
         advertised = advertised,
         target = target,
+        target_host = html_escape(&route.target_host),
         checks = checks_html,
         encoded = encoded,
     )

@@ -324,6 +324,17 @@ a {
   color: var(--bad-fg);
 }
 
+.route-edit {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.route-edit .field {
+  flex: 1 1 220px;
+}
+
 .route-actions {
   display: flex;
   flex-wrap: wrap;

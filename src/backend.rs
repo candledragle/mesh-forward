@@ -181,7 +181,7 @@ pub fn apply_route(cfg: &AppConfig, route: &Route) -> Result<String> {
     let proxies = list_portproxy();
     if let Some((lh, lp, th, tp)) = proxies.iter().find(|(_, lp, _, _)| *lp == route.listen_port) {
         let same = lh == &listen_host && th == &route.target_host && *tp == route.target_port;
-        if !same {
+        if !same && lh != &listen_host {
             return Err(anyhow!(
                 "端口 {} 已有其他转发 {}:{} -> {}:{}，拒绝覆盖",
                 lp,
@@ -191,20 +191,23 @@ pub fn apply_route(cfg: &AppConfig, route: &Route) -> Result<String> {
                 tp
             ));
         }
+        if !same {
+            // Same listen address, but the saved target changed. Replace the old forward.
+            sys::run(
+                "netsh",
+                &[
+                    "interface",
+                    "portproxy",
+                    "delete",
+                    "v4tov4",
+                    &format!("listenaddress={listen_host}"),
+                    &format!("listenport={}", route.listen_port),
+                ],
+            )?;
+            add_portproxy(&listen_host, route)?;
+        }
     } else {
-        sys::run(
-            "netsh",
-            &[
-                "interface",
-                "portproxy",
-                "add",
-                "v4tov4",
-                &format!("listenaddress={listen_host}"),
-                &format!("listenport={}", route.listen_port),
-                &format!("connectaddress={}", route.target_host),
-                &format!("connectport={}", route.target_port),
-            ],
-        )?;
+        add_portproxy(&listen_host, route)?;
     }
     if !sys::is_listening(&listen_host, route.listen_port) {
         // Rule exists but socket missing: delete and add again.
@@ -240,6 +243,23 @@ pub fn apply_route(cfg: &AppConfig, route: &Route) -> Result<String> {
         route.target_host,
         route.target_port
     ))
+}
+
+fn add_portproxy(listen_host: &str, route: &Route) -> Result<()> {
+    sys::run(
+        "netsh",
+        &[
+            "interface",
+            "portproxy",
+            "add",
+            "v4tov4",
+            &format!("listenaddress={listen_host}"),
+            &format!("listenport={}", route.listen_port),
+            &format!("connectaddress={}", route.target_host),
+            &format!("connectport={}", route.target_port),
+        ],
+    )?;
+    Ok(())
 }
 
 pub fn remove_route(cfg: &AppConfig, route: &Route) -> Result<String> {
