@@ -14,6 +14,31 @@ Windows 组网端口转发管理台。它把本机组网地址上的 TCP 端口�
 
 网页只显示配对命令，不生成、不保存、不显示配对码。配对码等同于密码，只应留在目标机器上。
 
+### 转发原理
+
+手机能连到局域网里的目标机器，靠的是这台 Windows 在中间传话。目标机器不用安装组网客户端，也不用知道这台 Windows 的组网地址。
+
+去的时候：
+
+1. 手机先连接这台 Windows 的组网入口，例如 `<组网IP>:<监听端口>`。
+2. 这台 Windows 收到后，再用自己的局域网地址去连接目标机器，例如 `<目标地址>:<目标端口>`。
+3. 目标机器看到的来访者是这台 Windows，不是手机。
+
+回来的时候：
+
+1. 目标机器把回复发给刚才来连接它的这台 Windows。它回的是这台 Windows 的局域网地址，不会去连接 `<组网IP>:<监听端口>`。
+2. 这台 Windows 收到回复后，再从原来的组网入口送回给手机。
+3. 手机一直以为自己在跟 `<组网IP>:<监听端口>` 通信。
+
+所以：
+
+- 去程：手机 → `<组网IP>:<监听端口>` → `<目标地址>:<目标端口>`
+- 回程：目标机器 → 这台 Windows 的局域网地址 → `<组网IP>:<监听端口>` → 手机
+
+`mesh-forward` 负责写入这些 Windows 转发和防火墙规则，并提供管理页。点过「应用」之后，规则由 Windows 保存。管理页可以关掉，转发仍可继续工作。这台 Windows 需要保持开机且未睡眠；组网 IP、目标机器局域网地址或目标端口如果变了，需要重新应用。
+
+配对时，目标机器上的命令要把手机该拨的地址写成 `<组网IP>:<监听端口>`。如果写成目标机器自己的局域网地址，手机在组网外会连不上。
+
 ### 环境要求
 
 - Windows
@@ -161,6 +186,31 @@ orca pair --mobile --address <组网IP>:<监听端口>
 The current forwarding backend is Windows `netsh interface portproxy`. The manager listens on port `8780` by default.
 
 The web UI shows the pairing command only. It does not generate, store, or display pairing codes. Treat a pairing code as a password and keep it on the target machine.
+
+### How forwarding works
+
+The phone reaches a LAN machine through this Windows PC. The target machine does not need the mesh client, and it does not need to know this PC's mesh address.
+
+Outbound path:
+
+1. The phone first connects to this PC's mesh entry, for example `<mesh-ip>:<listen-port>`.
+2. This PC then uses its own LAN address to connect to the target machine, for example `<target-host>:<target-port>`.
+3. The target machine sees this Windows PC as the caller, not the phone.
+
+Return path:
+
+1. The target machine replies to the Windows PC that connected to it. It replies to this PC's LAN address. It does not connect to `<mesh-ip>:<listen-port>`.
+2. This PC then sends that reply back to the phone through the original mesh entry.
+3. The phone keeps talking to `<mesh-ip>:<listen-port>`.
+
+So:
+
+- Outbound: phone → `<mesh-ip>:<listen-port>` → `<target-host>:<target-port>`
+- Return: target machine → this PC's LAN address → `<mesh-ip>:<listen-port>` → phone
+
+`mesh-forward` writes these Windows forwarding and firewall rules and provides the manager UI. After Apply, Windows keeps the rules. The manager can be closed and forwarding can continue. This Windows PC must stay powered on and awake. If the mesh IP, the target LAN address, or the target port changes, apply the route again.
+
+When pairing, the command on the target machine must advertise `<mesh-ip>:<listen-port>` as the address the phone should dial. If it advertises the target machine's own LAN address, the phone cannot reach it from outside that LAN.
 
 ### Requirements
 
