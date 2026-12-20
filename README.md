@@ -89,8 +89,8 @@ http://127.0.0.1:8780
    - 目标端口：对方实际监听的端口，Orca 桌面端常见为 `6768`
    - 监听端口：本机组网地址上对外提供的端口。第一台通常从 `6769` 起。`6768` 和 `8780` 默认保留
 3. 点“添加”。这时只写入配置，还没有建立转发。
-4. 确认管理页显示“管理员权限：是”后，在该机器那一行点“应用”。
-5. 核对该行的规则、监听、上游、防火墙是否为“是”。
+4. 确认管理页显示“管理员权限：是”后，在该机器卡片上点“应用”。
+5. 核对卡片上的转发规则、端口监听、上游可达、防火墙是否显示“正常”。
 
 “应用”会：
 
@@ -236,8 +236,8 @@ First-time setup is allowed only from loopback. The password is stored as an Arg
    - Target port: the port that computer is listening on; Orca desktop commonly uses `6768`
    - Listen port: the port published on this PC's mesh address. The first extra machine usually starts at `6769`. `6768` and `8780` are reserved by default
 3. Click Add. This only saves config.
-4. Confirm the page shows administrator rights as yes, then click Apply on that machine row.
-5. Check that the rule, listen, upstream, and firewall columns show yes.
+4. Confirm the page shows administrator rights as yes, then click Apply on that machine card.
+5. Check that the Rule, Listen, Upstream, and Firewall badges show OK.
 
 Apply will:
 

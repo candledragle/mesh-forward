@@ -1,5 +1,5 @@
 use crate::auth::{self, Sessions};
-use crate::backend;
+use crate::backend::{self, RouteStatus};
 use crate::model::Route;
 use crate::store::Store;
 use axum::extract::{Form, Path, State};
@@ -15,12 +15,13 @@ use std::sync::{Arc, Mutex};
 pub struct AppState {
     pub store: Store,
     pub sessions: Sessions,
-    pub flash: Arc<Mutex<Option<String>>>,
+    pub flash: Arc<Mutex<Option<(bool, String)>>>,
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/assets/app.css", get(app_css))
         .route("/setup", get(setup_page).post(setup_submit))
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", post(logout))
@@ -29,6 +30,17 @@ pub fn router(state: AppState) -> Router {
         .route("/routes/{name}/remove", post(remove_route))
         .route("/routes/{name}/delete", post(delete_route))
         .with_state(state)
+}
+
+async fn app_css() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        include_str!("../assets/app.css"),
+    )
+        .into_response()
 }
 
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
@@ -59,14 +71,40 @@ async fn index(
         if is_loopback(addr.0) {
             return Redirect::to("/setup").into_response();
         }
-        return Html(page("未初始化", "<p>请先在这台电脑本机打开 http://127.0.0.1:8780 设置密码。</p>")).into_response();
+        let web_port = state
+            .store
+            .load_config()
+            .map(|cfg| cfg.web_port)
+            .unwrap_or(8780);
+        let body = format!(
+            r#"<div class="notice">
+            <p>管理密码尚未设置，暂时无法从远程访问。</p>
+            <p>请在这台电脑本机打开 <code>http://127.0.0.1:{web_port}</code> 完成首次密码设置。</p>
+            </div>"#
+        );
+        return Html(layout(
+            "未初始化",
+            &auth_page("未初始化", "请先在电脑本机设置管理密码", &body),
+        ))
+        .into_response();
     }
     if !logged_in(&state, &headers) {
         return Redirect::to("/login").into_response();
     }
     match render_home(&state) {
         Ok(html) => Html(html).into_response(),
-        Err(err) => Html(page("错误", &format!("<p>{}</p>", html_escape(&err.to_string())))).into_response(),
+        Err(err) => Html(layout(
+            "出错了",
+            &auth_page(
+                "出错了",
+                "读取转发状态时发生错误",
+                &format!(
+                    r#"<p class="error-text">{}</p><p class="notice"><a href="/">返回管理台</a></p>"#,
+                    html_escape(&err.to_string())
+                ),
+            ),
+        ))
+        .into_response(),
     }
 }
 
@@ -80,12 +118,13 @@ async fn setup_page(
     if auth::password_is_set(&state.store).unwrap_or(false) {
         return Redirect::to("/login").into_response();
     }
-    Html(page(
+    Html(layout(
         "设置密码",
-        r#"<form method="post" action="/setup">
-        <label>新密码 <input type="password" name="password" minlength="6" required></label>
-        <button type="submit">保存</button>
-        </form>"#,
+        &auth_page(
+            "设置管理密码",
+            "首次使用，请设置至少 6 位的管理密码",
+            &setup_form(None),
+        ),
     ))
     .into_response()
 }
@@ -104,7 +143,15 @@ async fn setup_submit(
         return (StatusCode::FORBIDDEN, "只能在本机设置密码").into_response();
     }
     if let Err(err) = auth::set_password(&state.store, &form.password) {
-        return Html(page("设置密码", &format!("<p>{}</p>", html_escape(&err.to_string())))).into_response();
+        return Html(layout(
+            "设置密码",
+            &auth_page(
+                "设置管理密码",
+                "首次使用，请设置至少 6 位的管理密码",
+                &setup_form(Some(&err.to_string())),
+            ),
+        ))
+        .into_response();
     }
     Redirect::to("/login").into_response()
 }
@@ -113,12 +160,9 @@ async fn login_page(State(state): State<AppState>) -> Response {
     if !auth::password_is_set(&state.store).unwrap_or(false) {
         return Redirect::to("/setup").into_response();
     }
-    Html(page(
+    Html(layout(
         "登录",
-        r#"<form method="post" action="/login">
-        <label>密码 <input type="password" name="password" required></label>
-        <button type="submit">登录</button>
-        </form>"#,
+        &auth_page("登录管理台", "输入管理密码以继续", &login_form(None)),
     ))
     .into_response()
 }
@@ -136,7 +180,15 @@ async fn login_submit(State(state): State<AppState>, Form(form): Form<PasswordFo
             );
             resp
         }
-        _ => Html(page("登录", "<p>密码不正确</p><p><a href=\"/login\">返回</a></p>")).into_response(),
+        _ => Html(layout(
+            "登录",
+            &auth_page(
+                "登录管理台",
+                "输入管理密码以继续",
+                &login_form(Some("密码不正确，请重试。")),
+            ),
+        ))
+        .into_response(),
     }
 }
 
@@ -238,91 +290,247 @@ async fn delete_route(State(state): State<AppState>, headers: HeaderMap, Path(na
 }
 
 fn set_flash(state: &AppState, result: anyhow::Result<String>) {
+    let ok = result.is_ok();
     let msg = match result {
         Ok(v) => v,
         Err(err) => err.to_string(),
     };
-    *state.flash.lock().unwrap() = Some(msg);
+    *state.flash.lock().unwrap() = Some((ok, msg));
 }
 
 fn render_home(state: &AppState) -> anyhow::Result<String> {
     let cfg = state.store.load_config()?;
     let report = backend::doctor(&cfg)?;
-    let flash = state.flash.lock().unwrap().take().unwrap_or_default();
-    let mut body = String::new();
-    if !flash.is_empty() {
-        body.push_str(&format!("<p class=\"flash\">{}</p>", html_escape(&flash)));
-    }
-    body.push_str(&format!(
-        "<p>监听地址：{}　管理端口：{}　管理员权限：{}</p>",
-        html_escape(&report.listen_host),
-        cfg.web_port,
-        if report.admin { "是" } else { "否，应用/拆除会失败" }
-    ));
-    if let Some(warn) = &report.firewall_warning {
-        body.push_str(&format!("<p class=\"warn\">{}</p>", html_escape(warn)));
-    }
-    body.push_str("<table><tr><th>机器</th><th>入口</th><th>目标</th><th>规则</th><th>监听</th><th>上游</th><th>防火墙</th><th>操作</th></tr>");
-    for route in &report.routes {
-        body.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}:{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>
-            <form method=\"post\" action=\"/routes/{}/apply\"><button>应用</button></form>
-            <form method=\"post\" action=\"/routes/{}/remove\"><button>拆除转发</button></form>
-            <form method=\"post\" action=\"/routes/{}/delete\"><button>删除</button></form>
-            <div class=\"hint\">配对：在目标机器本机执行<br><code>orca pair --mobile --address {}</code><br>不要把配对码发到聊天或仓库。</div>
-            </td></tr>",
-            html_escape(&route.name),
-            html_escape(&route.advertised),
-            html_escape(&route.target_host),
-            route.target_port,
-            yn(route.rule_present),
-            yn(route.socket_listening),
-            yn(route.upstream_reachable),
-            yn(route.firewall_present),
-            urlencoding(&route.name),
-            urlencoding(&route.name),
-            urlencoding(&route.name),
-            html_escape(&route.advertised),
+    let flash = state.flash.lock().unwrap().take();
+
+    let mut main = String::new();
+
+    if let Some((ok, msg)) = flash {
+        let (class, icon) = if ok { ("ok", "✓") } else { ("err", "✕") };
+        main.push_str(&format!(
+            r#"<div class="flash {class}"><span class="flash-icon">{icon}</span><span>{msg}</span></div>"#,
+            class = class,
+            icon = icon,
+            msg = html_escape(&msg),
         ));
     }
-    body.push_str("</table>");
+
+    if let Some(warn) = &report.firewall_warning {
+        main.push_str(&format!(
+            r#"<div class="flash warn"><span class="flash-icon">!</span><span>{}</span></div>"#,
+            html_escape(warn),
+        ));
+    }
+
+    let mut routes_html = String::new();
+    if report.routes.is_empty() {
+        routes_html.push_str(
+            r#"<div class="empty">还没有添加机器，在下方填写目标地址和监听端口即可创建第一条转发。</div>"#,
+        );
+    } else {
+        routes_html.push_str(r#"<div class="routes">"#);
+        for route in &report.routes {
+            routes_html.push_str(&render_route(route));
+        }
+        routes_html.push_str("</div>");
+    }
+
     let next_port = cfg.next_listen_port();
-    body.push_str(&format!(
-        r#"<h2>添加机器</h2>
-        <form method="post" action="/routes">
-        <label>名称 <input name="name" required></label>
-        <label>目标地址 <input name="target_host" required></label>
-        <label>目标端口 <input name="target_port" type="number" value="6768" required></label>
-        <label>监听端口 <input name="listen_port" type="number" value="{next_port}" required></label>
-        <button type="submit">添加</button>
-        </form>
-        <form method="post" action="/logout"><button type="submit">退出</button></form>"#
+    main.push_str(&format!(
+        r#"<section class="card">
+  <div class="card-head"><h2>转发机器</h2><span class="card-sub">共 {count} 台</span></div>
+  {routes}
+</section>
+<section class="card">
+  <div class="card-head"><h2>添加机器</h2><span class="card-sub">把本机组网地址的监听端口转发到目标机器</span></div>
+  <form method="post" action="/routes">
+    <div class="form-grid">
+      <div class="field"><label for="name">名称</label><input id="name" name="name" required placeholder="例如 office-mac"></div>
+      <div class="field"><label for="target_host">目标地址</label><input id="target_host" name="target_host" required placeholder="例如 192.168.1.24"></div>
+      <div class="field"><label for="target_port">目标端口</label><input id="target_port" name="target_port" type="number" value="6768" min="1" max="65535" required></div>
+      <div class="field"><label for="listen_port">监听端口</label><input id="listen_port" name="listen_port" type="number" value="{next_port}" min="1" max="65535" required></div>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">添加机器</button>
+      <span class="note">添加后需在机器卡片上点击「应用」，才会真正建立转发与防火墙规则。</span>
+    </div>
+  </form>
+</section>"#,
+        count = report.routes.len(),
+        routes = routes_html,
+        next_port = next_port,
     ));
-    Ok(page("转发管理", &body))
+
+    let listen_label = if report.listen_host.is_empty() {
+        "未找到监听地址".to_string()
+    } else {
+        format!("监听 {}:{}", report.listen_host, cfg.web_port)
+    };
+    let listen_class = if report.listen_host.is_empty() { "bad" } else { "ok" };
+    let mesh_label = match &report.mesh_ip {
+        Some(ip) => format!("组网 IP {}", ip),
+        None => format!("组网 IP 未找到（{}）", cfg.mesh_interface),
+    };
+    let mesh_class = if report.mesh_ip.is_some() { "ok" } else { "bad" };
+    let helper_chip = if report.iphlpsvc.eq_ignore_ascii_case("Running") {
+        r#"<span class="chip ok"><i class="dot"></i>IP Helper 运行中</span>"#
+    } else {
+        r#"<span class="chip bad"><i class="dot"></i>IP Helper 异常</span>"#
+    };
+    let admin_chip = if report.admin {
+        r#"<span class="chip ok"><i class="dot"></i>管理员权限</span>"#
+    } else {
+        r#"<span class="chip bad"><i class="dot"></i>非管理员 · 应用/拆除会失败</span>"#
+    };
+
+    let topbar = format!(
+        r#"<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <h1>Mesh Forward</h1>
+      <p>组网端口转发管理台</p>
+    </div>
+    <div class="topbar-right">
+      <div class="chips">
+        <span class="chip {listen_class}"><i class="dot"></i>{listen}</span>
+        <span class="chip {mesh_class}"><i class="dot"></i>{mesh}</span>
+        {helper}
+        {admin}
+      </div>
+      <form method="post" action="/logout"><button class="btn btn-top" type="submit">退出</button></form>
+    </div>
+  </div>
+</header>"#,
+        listen_class = listen_class,
+        listen = html_escape(&listen_label),
+        mesh_class = mesh_class,
+        mesh = html_escape(&mesh_label),
+        helper = helper_chip,
+        admin = admin_chip,
+    );
+
+    Ok(layout(
+        "转发管理",
+        &format!(r#"{topbar}<main class="container">{main}</main>"#),
+    ))
 }
 
-fn yn(v: bool) -> &'static str {
-    if v { "是" } else { "否" }
-}
-
-fn page(title: &str, body: &str) -> String {
+fn render_route(route: &RouteStatus) -> String {
+    let badge = if route.enabled {
+        r#"<span class="badge ok">已启用</span>"#
+    } else {
+        r#"<span class="badge off">已停用</span>"#
+    };
+    let checks = [
+        ("转发规则", route.rule_present),
+        ("端口监听", route.socket_listening),
+        ("上游可达", route.upstream_reachable),
+        ("防火墙", route.firewall_present),
+    ];
+    let mut checks_html = String::new();
+    for (label, ok) in checks {
+        let (cls, text) = if ok { ("ok", "✓ 正常") } else { ("bad", "✕ 未就绪") };
+        checks_html.push_str(&format!(
+            r#"<div class="check"><span>{label}</span><span class="pill {cls}">{text}</span></div>"#
+        ));
+    }
+    let name = html_escape(&route.name);
+    let encoded = urlencoding(&route.name);
+    let advertised = html_escape(&route.advertised);
+    let target = html_escape(&format!("{}:{}", route.target_host, route.target_port));
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title>
-        <style>
-        body{{font-family:Segoe UI,sans-serif;margin:24px;line-height:1.45}}
-        table{{border-collapse:collapse;width:100%;margin:16px 0}}
-        th,td{{border:1px solid #ccc;padding:8px;vertical-align:top}}
-        label{{display:block;margin:8px 0}}
-        input{{padding:6px;width:min(360px,100%)}}
-        button{{margin:4px 4px 4px 0;padding:6px 10px}}
-        .flash{{background:#eef6ff;padding:8px}}
-        .warn{{background:#fff4d6;padding:8px}}
-        .hint{{font-size:12px;color:#444;margin-top:8px}}
-        form{{display:inline}}
-        </style></head><body><h1>{}</h1>{}</body></html>",
-        html_escape(title),
-        html_escape(title),
-        body
+        r#"<article class="route">
+  <div class="route-head">
+    <div class="route-name">{name}{badge}</div>
+    <div class="route-flow">
+      <span class="endpoint">{advertised}</span>
+      <span class="arrow">→</span>
+      <span class="endpoint">{target}</span>
+    </div>
+  </div>
+  <div class="checks">{checks}</div>
+  <div class="route-actions">
+    <form method="post" action="/routes/{encoded}/apply"><button class="btn btn-primary" type="submit">应用</button></form>
+    <form method="post" action="/routes/{encoded}/remove"><button class="btn btn-ghost" type="submit">拆除转发</button></form>
+    <form method="post" action="/routes/{encoded}/delete"><button class="btn btn-danger" type="submit">删除</button></form>
+  </div>
+  <div class="hint">
+    <span>配对：在目标机器本机执行以下命令，配对码等同于密码，勿发到聊天或仓库。</span>
+    <code>orca pair --mobile --address {advertised}</code>
+  </div>
+</article>"#,
+        name = name,
+        badge = badge,
+        advertised = advertised,
+        target = target,
+        checks = checks_html,
+        encoded = encoded,
+    )
+}
+
+fn setup_form(error: Option<&str>) -> String {
+    let mut html = String::new();
+    if let Some(err) = error {
+        html.push_str(&format!(
+            r#"<p class="error-text">{}</p>"#,
+            html_escape(err)
+        ));
+    }
+    html.push_str(
+        r#"<form method="post" action="/setup">
+  <div class="field">
+    <label for="password">新密码</label>
+    <input id="password" type="password" name="password" minlength="6" autocomplete="new-password" placeholder="至少 6 位" required autofocus>
+  </div>
+  <button class="btn btn-primary btn-block" type="submit">保存密码</button>
+</form>"#,
+    );
+    html
+}
+
+fn login_form(error: Option<&str>) -> String {
+    let mut html = String::new();
+    if let Some(err) = error {
+        html.push_str(&format!(
+            r#"<p class="error-text">{}</p>"#,
+            html_escape(err)
+        ));
+    }
+    html.push_str(
+        r#"<form method="post" action="/login">
+  <div class="field">
+    <label for="password">管理密码</label>
+    <input id="password" type="password" name="password" autocomplete="current-password" required autofocus>
+  </div>
+  <button class="btn btn-primary btn-block" type="submit">登录</button>
+</form>"#,
+    );
+    html
+}
+
+fn layout(title: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body>{body}</body></html>",
+        title = html_escape(title),
+        body = body,
+    )
+}
+
+fn auth_page(title: &str, subtitle: &str, body: &str) -> String {
+    format!(
+        r#"<div class="auth-wrap">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="auth-logo">MF</div>
+      <div><h1>{title}</h1><p class="sub">{subtitle}</p></div>
+    </div>
+    {body}
+    <p class="auth-foot">Mesh Forward · 组网端口转发管理台</p>
+  </div>
+</div>"#,
+        title = html_escape(title),
+        subtitle = html_escape(subtitle),
+        body = body,
     )
 }
 
