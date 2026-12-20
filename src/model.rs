@@ -42,7 +42,7 @@ fn default_web_port() -> u16 {
     8780
 }
 fn default_allowed_sources() -> String {
-    "".into()
+    String::new()
 }
 fn default_reserved_ports() -> Vec<u16> {
     vec![6768]
@@ -87,6 +87,15 @@ impl AppConfig {
             return Err("机器名称已存在".into());
         }
         Ok(())
+    }
+
+    pub fn allowed_sources_value(&self) -> Result<&str, String> {
+        let value = self.allowed_sources.trim();
+        if value.is_empty() {
+            Err("请先在 data\\config.toml 填写 allowed_sources".into())
+        } else {
+            Ok(value)
+        }
     }
 
     pub fn next_listen_port(&self) -> u16 {

@@ -1,6 +1,7 @@
 mesh_interface = "OrayBoxVpnEnt"
 listen_host = ""
 web_port = 8780
+# Fill in your own source range before applying forwarding.
 allowed_sources = ""
 reserved_ports = [6768]
 firewall_prefix = "MeshForward"

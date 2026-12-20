@@ -128,14 +128,14 @@ orca pair --mobile --address <组网IP>:<监听端口>
 
 ### 配置文件
 
-首次启动若没有 `data\config.toml`，会按默认值自动创建。也可以参考仓库里的 `config.example.toml`。
+首次启动若没有 `data\config.toml`，会按默认值自动创建。也可以参考仓库里的 `config.example.toml`。`allowed_sources` 没有内置默认值，应用转发前必须按自己的组网来源填写。
 
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
 | `mesh_interface` | `OrayBoxVpnEnt` | 读取组网 IPv4 的网卡名 |
 | `listen_host` | 空 | 空表示使用当前组网 IP |
 | `web_port` | `8780` | 管理页端口 |
-| `allowed_sources` | `` | 转发端口和管理页防火墙允许的来源 |
+| `allowed_sources` | 空 | 转发端口和管理页防火墙允许的来源，首次运行需自行填写 |
 | `reserved_ports` | `[6768]` | 不允许再分配的监听端口 |
 | `firewall_prefix` | `MeshForward` | 本工具创建的防火墙规则名前缀 |
 
@@ -144,6 +144,7 @@ orca pair --mobile --address <组网IP>:<监听端口>
 ### 常见问题
 
 - 管理页能开，但应用失败：当前进程不是管理员。退出后用管理员身份重新启动。
+- 提示尚未填写 `allowed_sources`：编辑 `data\config.toml`，写入自己的来源网段后再应用。
 - 找不到组网 IP：确认组网客户端已连接，且 `mesh_interface` 与实际网卡名一致。
 - 规则显示存在，但端口没有监听：确认 `iphlpsvc` 正在运行，再重新应用一次。
 - 上游不可达：确认目标机器开机，目标端口正在监听，并且这台 Windows 能访问该局域网地址。
@@ -275,14 +276,14 @@ When started as Administrator, the tool tries to add its own manager firewall ru
 
 ### Configuration
 
-If `data\config.toml` is missing, the first start writes the defaults. See `config.example.toml` for a commented sample.
+If `data\config.toml` is missing, the first start writes the defaults. See `config.example.toml` for a commented sample. `allowed_sources` has no built-in default and must be set to your own mesh source range before applying forwarding.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `mesh_interface` | `OrayBoxVpnEnt` | Adapter name used to read the mesh IPv4 address |
 | `listen_host` | empty | Empty means use the current mesh IP |
 | `web_port` | `8780` | Manager port |
-| `allowed_sources` | `` | Allowed sources for forwarding and manager firewall rules |
+| `allowed_sources` | empty | Allowed sources for forwarding and manager firewall rules; set this on first run |
 | `reserved_ports` | `[6768]` | Listen ports that must not be assigned |
 | `firewall_prefix` | `MeshForward` | Prefix for firewall rules created by this tool |
 
@@ -291,6 +292,7 @@ If `data\config.toml` is missing, the first start writes the defaults. See `conf
 ### Troubleshooting
 
 - The UI opens but Apply fails: the process is not elevated. Restart it as Administrator.
+- The UI says `allowed_sources` is empty: edit `data\config.toml`, set your own source range, then apply again.
 - Mesh IP is missing: confirm the mesh client is connected and `mesh_interface` matches the adapter name.
 - The rule exists but the port is not listening: confirm `iphlpsvc` is running, then apply again.
 - Upstream is unreachable: confirm the target machine is on, the target port is listening, and this PC can reach that LAN address.

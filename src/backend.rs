@@ -129,11 +129,17 @@ pub fn doctor(cfg: &AppConfig) -> Result<DoctorReport> {
     let domain = profile_value(&profiles, "Domain");
     let private = profile_value(&profiles, "Private");
     let public = profile_value(&profiles, "Public");
-    let firewall_warning = if private.eq_ignore_ascii_case("False") || public.eq_ignore_ascii_case("False")
-    {
-        Some("Private/Public 防火墙当前关闭，来源限制规则这时不会真正生效。".into())
-    } else {
+    let mut warnings = Vec::new();
+    if cfg.allowed_sources_value().is_err() {
+        warnings.push("尚未填写 allowed_sources，应用转发前请先在 data\\config.toml 中填写来源网段。".to_string());
+    }
+    if private.eq_ignore_ascii_case("False") || public.eq_ignore_ascii_case("False") {
+        warnings.push("Private/Public 防火墙当前关闭，来源限制规则这时不会真正生效。".into());
+    }
+    let firewall_warning = if warnings.is_empty() {
         None
+    } else {
+        Some(warnings.join(" "))
     };
     let mut routes = Vec::new();
     for route in &cfg.routes {
@@ -171,6 +177,7 @@ pub fn apply_route(cfg: &AppConfig, route: &Route) -> Result<String> {
     if !route.enabled {
         return remove_route(cfg, route);
     }
+    cfg.allowed_sources_value().map_err(anyhow::Error::msg)?;
     let proxies = list_portproxy();
     if let Some((lh, lp, th, tp)) = proxies.iter().find(|(_, lp, _, _)| *lp == route.listen_port) {
         let same = lh == &listen_host && th == &route.target_host && *tp == route.target_port;
@@ -270,6 +277,7 @@ fn ensure_firewall(cfg: &AppConfig, listen_host: &str, port: u16) -> Result<()> 
     if firewall_present(cfg, port) {
         return Ok(());
     }
+    let allowed_sources = cfg.allowed_sources_value().map_err(anyhow::Error::msg)?;
     sys::run(
         "netsh",
         &[
@@ -283,7 +291,7 @@ fn ensure_firewall(cfg: &AppConfig, listen_host: &str, port: u16) -> Result<()> 
             "protocol=TCP",
             &format!("localip={listen_host}"),
             &format!("localport={port}"),
-            &format!("remoteip={}", cfg.allowed_sources),
+            &format!("remoteip={allowed_sources}"),
         ],
     )?;
     Ok(())
@@ -301,6 +309,10 @@ pub fn ensure_web_firewall(cfg: &AppConfig, listen_host: &str) -> Result<()> {
     if out.contains(&name) {
         return Ok(());
     }
+    let allowed_sources = match cfg.allowed_sources_value() {
+        Ok(value) => value,
+        Err(_) => return Ok(()),
+    };
     sys::run(
         "netsh",
         &[
@@ -314,7 +326,7 @@ pub fn ensure_web_firewall(cfg: &AppConfig, listen_host: &str) -> Result<()> {
             "protocol=TCP",
             &format!("localip={listen_host}"),
             &format!("localport={}", cfg.web_port),
-            &format!("remoteip={}", cfg.allowed_sources),
+            &format!("remoteip={allowed_sources}"),
         ],
     )?;
     Ok(())
